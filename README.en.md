@@ -70,6 +70,34 @@ When no `branch` is given in GitHub Actions, the entrypoint first fetches all re
 
 To publish on the Marketplace, push a version tag such as `v0.0.1` and check "Publish to GitHub Marketplace" when creating the Release. `action.yml` uses `image: Dockerfile`, which builds the image on every run; to speed this up, publish the image first and switch `image` to `docker://<registry>/<image>:<tag>`, keeping the image tag aligned with the action tag.
 
+### Using the image in a CNB pipeline (plugin task)
+
+The prebuilt image is published to Docker Hub, with image tags matching git tags 1:1:
+
+```yaml
+# .cnb.yml
+main:
+  push:
+    - name: sync-to-github
+      imports:
+        - https://cnb.cool/<secret-repo>/-/blob/main/env.yml
+      stages:
+        - name: sync to github
+          image: h1s97x/git-sync:v0.0.2
+          settings:
+            target_url: https://github.com/<user>/<repo>.git
+            auth_type: https
+            username: ${GITHUB_USERNAME}
+            password: ${GITHUB_TOKEN}
+            branch: main
+            sync_mode: rebase
+            push_tags: true
+```
+
+CNB converts each `settings` key to an upper-cased `PLUGIN_` variable before starting the container, so the keys map one to one onto the parameter table below. Variables declared in `env` / `imports` are only visible to the plugin when referenced explicitly here with `${VAR}`. The release chain lives in this repository's `.cnb.yml`: `push` and `tag_push` publish images, and `api_trigger` republishes a specific version on demand.
+
+Behavioural differences from the upstream `tencentcom/git-sync`: **this image exits on invalid parameters** (`sync_mode` accepts only `push`/`rebase`/`pull`, `force` and `push_tags` accept only `true`/`false`) and fails loudly when every rebase fails instead of skipping silently. Upstream tests force pushing with `${PLUGIN_FORCE:+"--force"}`, which is "true when non-empty", so writing `force: false` upstream actually force pushes. This image fixes that semantics, but for portability between the two images it is still best to **omit the `force` key entirely** when a force push is not wanted.
+
 ### Scheduled pull
 
 ```yaml

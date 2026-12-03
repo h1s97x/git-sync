@@ -70,6 +70,34 @@ GitHub 会把 `with:` 参数注入为 `INPUT_*`，入口脚本自动映射为 `P
 
 发布到 Marketplace：推送 `v0.0.1` 这类版本 tag，创建 Release 时勾选 "Publish to GitHub Marketplace"。`action.yml` 默认 `image: Dockerfile`，每次运行构建镜像；若要提速，可先发布镜像再把 `image` 改为 `docker://<registry>/<image>:<tag>`，并保持镜像 tag 与 action tag 一致。
 
+### 在 CNB 流水线中使用（插件任务）
+
+预构建镜像已发布到 Docker Hub，镜像 tag 与 git tag 1:1：
+
+```yaml
+# .cnb.yml
+main:
+  push:
+    - name: sync-to-github
+      imports:
+        - https://cnb.cool/<secret-repo>/-/blob/main/env.yml
+      stages:
+        - name: sync to github
+          image: h1s97x/git-sync:v0.0.2
+          settings:
+            target_url: https://github.com/<user>/<repo>.git
+            auth_type: https
+            username: ${GITHUB_USERNAME}
+            password: ${GITHUB_TOKEN}
+            branch: main
+            sync_mode: rebase
+            push_tags: true
+```
+
+`settings` 的键会被 CNB 转成大写并加 `PLUGIN_` 前缀注入容器，因此与下方参数表一一对应；`env` / `imports` 声明的变量必须在这里用 `${VAR}` 显式引用才会传进插件，镜像的构建链路由仓库 `.cnb.yml` 负责（`push`/`tag_push` 出镜像，`api_trigger` 可手工补发指定版本）。
+
+与上游 `tencentcom/git-sync` 的行为差异：**本镜像对非法参数直接失败退出**（`sync_mode` 只接受 `push`/`rebase`/`pull`，`force`/`push_tags` 只接受 `true`/`false`），rebase 全部分支失败时报错而非静默跳过。上游用 `${PLUGIN_FORCE:+"--force"}` 判断强推，属于「非空即真」，因此上游写 `force: false` 实际会强推；本镜像已修正该语义，但为了在两个镜像间可移植，建议**不需要强推时干脆不写 `force` 这一行**。
+
 ### 定时拉取（pull 模式）
 
 ```yaml

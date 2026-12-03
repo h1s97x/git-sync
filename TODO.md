@@ -24,7 +24,22 @@
 
 - [ ] 0.x 阶段保持精确版本引用（`@v0.0.1`），不建浮动 `v0` / `v1` tag；稳定到 `1.0.0` 后再考虑浮动的 `v1`。
 - [ ] 每次发版同步更新 4 处 `uses:` 示例与 2 处发布说明中的版本号（中英文 README）。
-- [ ] 若发布预构建镜像以替代 `image: Dockerfile`，需保持镜像 tag 与 action tag 一致。
+- [x] 若发布预构建镜像以替代 `image: Dockerfile`，需保持镜像 tag 与 action tag 一致。
+      已发布 `h1s97x/git-sync`（Docker Hub）：`v0.0.2`、`latest`，发布链在本仓 `.cnb.yml`。
+- [ ] **CNB 侧端到端验证**：在测试仓用 `image: h1s97x/git-sync:v0.0.2` 分别跑
+      `push` / `rebase` / `pull` 三种模式，确认 `settings` → `PLUGIN_*` 通道与参数校验行为一致。
+- [ ] **GitHub 侧落后未接**：`github.com/h1s97x/git-sync` 的 `main` 停在 `b6f6a02`、
+      tag 只有 `v0.0.1`。本仓没有出站同步流水线，`uses: …@v0.0.2` 在 GitHub 上还拉不到，
+      所以 README 里的 `uses:` 示例暂未升版；接线后再统一改 4 处。
+
+## 平台约束（排查记录）
+
+- 本仓在 CNB 上是 `cnb/plugins/tencentcom/git-sync` 的 fork。按官方「触发规则」，
+  **fork 后的仓库默认不执行 Git 操作事件流水线**（`push` / `tag_push` / 定时任务 / Issue），
+  需在「设置 → 云原生构建 → 允许自动触发」勾选后才生效；该开关 API 读不到。
+  绕过方式：`api_trigger` 不属于 Git 操作事件，已在 `.cnb.yml` 挂同一发布任务，
+  `cnb build start-build --event api_trigger --env IMAGE_VERSION=vX.Y.Z` 可随时补发。
+  同一现象也解释了 `h1s97x/peg`（fork 自 `Anyexyz/Tools/peg`）为何从未产生 push 构建。
 
 ## 运维
 
