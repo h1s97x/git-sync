@@ -94,13 +94,18 @@ main:
           image: alpine:3.20
           script:
             - sh -n entrypoint.sh
+        - name: smoke test
+          image: alpine:3.20
+          script:
+            - apk add --no-cache git git-lfs
+            - sh tests/smoke.sh
         - name: no CRLF in shipped files
           image: alpine:3.20
           script:
             # 用块标量：plain scalar 里的 "…: " 会被 YAML 当成 key/value 分隔符，直接写会解析失败
             - |
               awk 'BEGIN{bad=0} /\r/{ printf("CRLF in %s line %d\n", FILENAME, FNR); bad=1 } END{exit bad }' \
-                entrypoint.sh Dockerfile action.yml .cnb.yml
+                entrypoint.sh Dockerfile action.yml .cnb.yml tests/smoke.sh
 
 # tag_push 是仓库级事件、与分支无关，按 CNB 约定写在 $ 兜底分支下
 $:

@@ -83,7 +83,7 @@ main:
         - https://cnb.cool/<secret-repo>/-/blob/main/env.yml
       stages:
         - name: sync to github
-          image: h1s97x/git-sync:v0.0.2
+          image: h1s97x/git-sync:v0.0.1
           settings:
             target_url: https://github.com/<user>/<repo>.git
             auth_type: https
@@ -124,7 +124,7 @@ jobs:
           sync_mode: pull
 ```
 
-`pull` mode pushes the fetched branches to `origin`, so the job needs `contents: write`. Configure syncing on one side only to avoid a loop.
+`pull` mode pushes the fetched branches to `origin`, so the job needs `contents: write`. Configure syncing on one side only to avoid a loop. Since rebase rewrites history, force push is not enabled by default; using this mode usually requires setting `force: 'true'` explicitly to push back to `origin`.
 
 ## Using with Docker in other CI systems or locally
 
@@ -153,7 +153,7 @@ You can also publish the built image to your own registry and invoke it from any
 | password | No* | - | Password or access token for HTTPS (*required for HTTPS) |
 | ssh_key | No* | - | SSH private key content (*required for SSH) |
 | branch | No | - | Push only this branch; all branches when unset |
-| force | No | false | Force push, accepts `true` / `false` only (`rebase` always force pushes internally) |
+| force | No | false | Force push, accepts `true` / `false` only (`rebase` always force pushes internally; `pull` rebases history and usually needs `force: 'true'`) |
 | push_tags | No | false | Push tags |
 | git_user | No | Git Sync | Git committer name |
 | git_email | No | git-sync@users.noreply.github.com | Git committer email |

@@ -231,16 +231,20 @@ if [ "$PLUGIN_SYNC_MODE" = "rebase" ]; then
   }
   trap cleanup_rebase EXIT HUP INT TERM
 
-  # 设置目标仓库认证
+  # 设置目标仓库认证；只有 HTTP(S) URL 才需要拼接凭据
   TARGET_REPO_URL="$PLUGIN_TARGET_URL"
-  if [ "$PLUGIN_AUTH_TYPE" = "https" ] && [ ! -z "$PLUGIN_USERNAME" ] && [ ! -z "$PLUGIN_PASSWORD" ]; then
-    # 提取域名并重构带认证的URL（凭据需 URL 编码）
-    DOMAIN=$(echo "$PLUGIN_TARGET_URL" | sed -E 's/https?:\/\///' | cut -d'/' -f1)
-    PATH_PART=$(echo "$PLUGIN_TARGET_URL" | sed -E 's/https?:\/\/[^\/]+//')
-    USER_ENC=$(urlencode "$PLUGIN_USERNAME")
-    PASS_ENC=$(urlencode "$PLUGIN_PASSWORD")
-    TARGET_REPO_URL="https://$USER_ENC:$PASS_ENC@$DOMAIN$PATH_PART"
-  fi
+  case "$PLUGIN_TARGET_URL" in
+  http://*|https://*)
+    if [ "$PLUGIN_AUTH_TYPE" = "https" ] && [ ! -z "$PLUGIN_USERNAME" ] && [ ! -z "$PLUGIN_PASSWORD" ]; then
+      # 提取域名并重构带认证的 URL（凭据需 URL 编码）
+      DOMAIN=$(echo "$PLUGIN_TARGET_URL" | sed -E 's/https?:\/\///' | cut -d'/' -f1)
+      PATH_PART=$(echo "$PLUGIN_TARGET_URL" | sed -E 's/https?:\/\/[^\/]+//')
+      USER_ENC=$(urlencode "$PLUGIN_USERNAME")
+      PASS_ENC=$(urlencode "$PLUGIN_PASSWORD")
+      TARGET_REPO_URL="https://$USER_ENC:$PASS_ENC@$DOMAIN$PATH_PART"
+    fi
+    ;;
+  esac
 
   # 克隆目标仓库到工作区
   echo "Cloning target repo..."
@@ -348,6 +352,9 @@ if [ "$PLUGIN_SYNC_MODE" = "rebase" ]; then
         if ! git push target "$PLUGIN_BRANCH" --force; then
           mark_failed "Failed to push branch $PLUGIN_BRANCH to target"
         fi
+        if [ "$PLUGIN_PUSH_TAGS" = "true" ] && ! git push target --tags --force; then
+          mark_failed "Failed to push tags to target"
+        fi
       else
         mark_failed "Specified branch $PLUGIN_BRANCH was not successfully rebased, nothing to push"
       fi
@@ -416,7 +423,7 @@ elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
 
     # 推送到 origin
     echo "Pushing changes to origin/$PLUGIN_BRANCH..."
-    if ! git push origin "$PLUGIN_BRANCH" --force; then
+    if ! git push origin "$PLUGIN_BRANCH" $FORCE_FLAG; then
       mark_failed "Failed to push changes to origin/$PLUGIN_BRANCH"
     fi
     
@@ -458,7 +465,7 @@ elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
         fi
         # 推送到 origin
         echo "Pushing changes to origin/$branch..."
-        if ! git push origin "$branch" --force; then
+        if ! git push origin "$branch" $FORCE_FLAG; then
           mark_failed "Failed to push branch $branch to origin"
         fi
       else
@@ -474,7 +481,7 @@ elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
         fi
         # 推送新分支到 origin
         echo "Pushing new branch $branch to origin..."
-        if ! git push origin "$branch" --force; then
+        if ! git push origin "$branch" $FORCE_FLAG; then
           mark_failed "Failed to push new branch $branch to origin"
         fi
       fi
@@ -494,7 +501,7 @@ elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
       mark_failed "Failed to fetch tags from target"
     fi
     echo "Pushing tags to origin..."
-    if ! git push origin --tags --force; then
+    if ! git push origin --tags $FORCE_FLAG; then
       mark_failed "Failed to push tags to origin"
     fi
   fi

@@ -83,7 +83,7 @@ main:
         - https://cnb.cool/<secret-repo>/-/blob/main/env.yml
       stages:
         - name: sync to github
-          image: h1s97x/git-sync:v0.0.2
+          image: h1s97x/git-sync:v0.0.1
           settings:
             target_url: https://github.com/<user>/<repo>.git
             auth_type: https
@@ -124,7 +124,7 @@ jobs:
           sync_mode: pull
 ```
 
-`pull` 模式会把目标仓库的分支同步到 `origin`，因此 job 需要 `contents: write` 权限；建议只在一侧配置同步，避免双向循环。
+`pull` 模式会把目标仓库的分支同步到 `origin`，因此 job 需要 `contents: write` 权限；建议只在一侧配置同步，避免双向循环。由于 rebase 会改写历史，默认不启用强推，使用该模式时通常需要显式设置 `force: 'true'` 才能推回 `origin`。
 
 ## 在其他 CI 或本地使用 Docker
 
@@ -153,7 +153,7 @@ docker run --rm \
 | password | 否* | - | HTTPS 认证的密码或访问令牌（*HTTPS 时必填） |
 | ssh_key | 否* | - | SSH 私钥内容（*SSH 时必填） |
 | branch | 否 | - | 指定后只推这个分支，不指定时推送所有分支 |
-| force | 否 | false | 是否强制推送，只接受 `true` / `false`（`rebase` 模式内部始终强推） |
+| force | 否 | false | 是否强制推送，只接受 `true` / `false`（`rebase` 模式内部始终强推；`pull` 模式会 rebase 历史，通常需要 `force: 'true'`） |
 | push_tags | 否 | false | 是否推送标签 |
 | git_user | 否 | Git Sync | Git 提交时的用户名 |
 | git_email | 否 | git-sync@users.noreply.github.com | Git 提交时的邮箱 |
