@@ -30,7 +30,7 @@
       发布链在本仓 `.cnb.yml`；历史 tag / Release / 镜像已全部清空，待稳定后统一发布 `v0.0.1`。
 - [ ] **CNB 侧端到端验证**：在测试仓用 `image: h1s97x/git-sync:v0.0.1` 分别跑
       `push` / `rebase` / `pull` 三种模式，确认 `settings` → `PLUGIN_*` 通道与参数校验行为一致。
-- [x] **GitHub 侧已对齐**：`main` 已 force push 到 `a126dd2`，旧 `v0.0.1` tag/Release 已删除，
+- [x] **GitHub 侧已对齐**：`main` 已 force push 并推进到 `84e4778`，旧 `v0.0.1` tag/Release 已删除，
       README 的 `uses:` 示例继续指向 `v0.0.1`，等正式发布时直接打该 tag。
 
 ## 平台约束（排查记录）
