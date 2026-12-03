@@ -26,7 +26,9 @@
 .image-envs: &image-envs
   - name: resolve image version
     script: |
-      if [ "$CNB_IS_TAG" = "true" ]; then
+      if [ -n "${IMAGE_VERSION:-}" ]; then
+        echo -n "$IMAGE_VERSION"
+      elif [ "$CNB_IS_TAG" = "true" ]; then
         echo -n "$CNB_BRANCH"
       else
         echo -n "latest"
@@ -52,17 +54,37 @@
       - docker pull "$IMAGE_TAG"
       - docker image inspect "$IMAGE_TAG" --format "arch={{.Architecture}} size={{.Size}}"
 
+# 发布任务本体。同一个 job 挂在三个事件上：
+#   push / tag_push  —— Git 操作事件（本仓是 cnb/plugins/tencentcom/git-sync 的 fork，
+#                       默认不执行 Git 操作事件流水线，需要在「设置 → 云原生构建」勾选
+#                       「允许自动触发」，见下方注记）
+#   web_trigger / api_trigger —— 页面手动触发与 API 触发，不受 fork 限制，
+#                       可传 IMAGE_VERSION 指定版本，用于首次验证和后续补发
+.publish-job: &publish-job
+  name: publish-image
+  imports:
+    - https://cnb.cool/h1s97x/secret-env/-/blob/main/dockerhub.yml
+  env:
+    IMAGE_REPO: h1s97x/git-sync
+  services:
+    - docker
+  stages:
+    - *build-push
+
+# 注：fork 仓的自动触发开关（设置 → 云原生构建 → 允许自动触发）由仓库管理员在页面配置，
+# API/CLI 不可见。开关未打开时 push/tag_push 不会建构建记录，此时用 api_trigger 走同一条链路：
+#   cnb build start-build --repo h1s97x/plugins/git-sync --event api_trigger --branch main \
+#     --env IMAGE_VERSION=v0.0.2
+
 main:
   push:
-    - name: publish-latest
-      imports:
-        - https://cnb.cool/h1s97x/secret-env/-/blob/main/dockerhub.yml
-      env:
-        IMAGE_REPO: h1s97x/git-sync
-      services:
-        - docker
-      stages:
-        - *build-push
+    - *publish-job
+
+  web_trigger:
+    - *publish-job
+
+  api_trigger:
+    - *publish-job
 
   # 自检：不依赖任何密钥，PR 上就能挡住两类历史踩过的坑
   pull_request:
@@ -80,14 +102,7 @@ main:
               awk 'BEGIN{bad=0} /\r/{ printf("CRLF in %s line %d\n", FILENAME, FNR); bad=1 } END{exit bad }' \
                 entrypoint.sh Dockerfile action.yml .cnb.yml
 
+# tag_push 是仓库级事件、与分支无关，按 CNB 约定写在 $ 兜底分支下
 $:
   tag_push:
-    - name: publish-tagged
-      imports:
-        - https://cnb.cool/h1s97x/secret-env/-/blob/main/dockerhub.yml
-      env:
-        IMAGE_REPO: h1s97x/git-sync
-      services:
-        - docker
-      stages:
-        - *build-push
+    - *publish-job
