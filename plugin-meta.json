@@ -1,0 +1,15 @@
+{
+  "name": "git-sync",
+  "description": "在不同 Git 平台之间同步代码的插件，支持 push / rebase / pull 三种模式，并对非法参数直接失败。",
+  "tags": ["git", "mirror", "sync"],
+  "images": "https://hub.docker.com/r/h1s97x/git-sync/tags",
+  "source": "https://cnb.cool/h1s97x/plugins/git-sync",
+  "bugs": "https://cnb.cool/h1s97x/plugins/git-sync/-/issues",
+  "locales": {
+    "en": {
+      "name": "git-sync",
+      "description": "A Git mirroring plugin with push / rebase / pull modes and strict parameter validation.",
+      "readme": "README.en.md"
+    }
+  }
+}

@@ -1,0 +1,93 @@
+# 发布预构建镜像到 Docker Hub —— 自主可控路线
+#
+# 版本规则（与官方插件流水线一致）：
+#   - tag_push        → 镜像 tag = git tag 名（1:1，业务仓引用这一档，写精确版本）
+#   - main push       → 镜像 tag = latest（只做冒烟验证，业务仓不要引用 latest）
+#   依据：CNB 内置变量 CNB_BRANCH 在「Tag 类事件」取 Tag 名，CNB_IS_TAG=true。
+#   https://docs.cnb.cool/zh/build/build-in-env.md
+#
+# 参照物：官方插件的发布流水线（本文件按它的形状改写）
+#   https://cnb.cool/cnb/plugins/market/-/git/raw/main/hub.docker.com.yml
+#   两处必要偏离：
+#   1) 官方用 $CNB_REPO_SLUG 第 3/4 段拼 namespace/镜像名，只对四级 slug
+#      （cnb/plugins/tencentcom/git-sync）成立。本仓是三级 slug（h1s97x/plugins/git-sync），
+#      照抄会得到 namespace=git-sync、镜像名为空，所以这里写死 IMAGE_REPO。
+#   2) 官方的 docker login 凭据来自它自己的密钥仓 cnb-secrets，我们 import 不到，
+#      换成 h1s97x/secret-env 的 dockerhub.yml。
+#
+# 凭据约定：DOCKER_USER / DOCKER_TOKEN（Docker Hub PAT，read/write 权限）
+#   绝对不要把 token 内联写进本文件 —— .cnb.yml 会随仓库同步到 GitHub。
+#
+# 待补（首版故意不做，先跑通单架构链路）：
+#   - arm64 并行构建 + 多架构合并：官方用 runner.tags: cnb:arch:arm64:v8、
+#     type: cnb:await、image: cnbcool/manifest、lumir/remove-dockerhub-tag，可直接照搬。
+
+# 镜像版本与标签
+.image-envs: &image-envs
+  - name: resolve image version
+    script: |
+      if [ "$CNB_IS_TAG" = "true" ]; then
+        echo -n "$CNB_BRANCH"
+      else
+        echo -n "latest"
+      fi
+    exports:
+      info: IMAGE_VERSION
+  - name: compose image tag
+    script: echo -n "${IMAGE_REPO}:${IMAGE_VERSION}"
+    exports:
+      info: IMAGE_TAG
+
+# 登录 → 构建 → 推送 → 回读校验（回读这步是「已确认发布成功」的证据，别省）
+.build-push: &build-push
+  - *image-envs
+  - name: docker login
+    script: echo "$DOCKER_TOKEN" | docker login -u "$DOCKER_USER" --password-stdin
+  - name: docker build and push
+    script:
+      - docker build -t "$IMAGE_TAG" .
+      - docker push "$IMAGE_TAG"
+  - name: verify published image
+    script:
+      - docker pull "$IMAGE_TAG"
+      - docker image inspect "$IMAGE_TAG" --format "arch={{.Architecture}} size={{.Size}}"
+
+main:
+  push:
+    - name: publish-latest
+      imports:
+        - https://cnb.cool/h1s97x/secret-env/-/blob/main/dockerhub.yml
+      env:
+        IMAGE_REPO: h1s97x/git-sync
+      services:
+        - docker
+      stages:
+        - *build-push
+
+  # 自检：不依赖任何密钥，PR 上就能挡住两类历史踩过的坑
+  pull_request:
+    - name: self-check
+      stages:
+        - name: sh syntax check
+          image: alpine:3.20
+          script:
+            - sh -n entrypoint.sh
+        - name: no CRLF in shipped files
+          image: alpine:3.20
+          script:
+            # 用块标量：plain scalar 里的 "…: " 会被 YAML 当成 key/value 分隔符，直接写会解析失败
+            - |
+              awk 'BEGIN{bad=0} /\r/{ printf("CRLF in %s line %d\n", FILENAME, FNR); bad=1 } END{exit bad }' \
+                entrypoint.sh Dockerfile action.yml .cnb.yml
+
+$:
+  tag_push:
+    - name: publish-tagged
+      imports:
+        - https://cnb.cool/h1s97x/secret-env/-/blob/main/dockerhub.yml
+      env:
+        IMAGE_REPO: h1s97x/git-sync
+      services:
+        - docker
+      stages:
+        - *build-push

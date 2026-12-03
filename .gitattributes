@@ -1,0 +1,8 @@
+# 本机 core.autocrlf=true，checkout 会把工作区落成 CRLF。
+# entrypoint.sh 一旦带上 CRLF，容器里 `#!/bin/sh\r` 直接起不来，
+# 而且 Dockerfile 是 ADD 原文件进镜像、构建期不会帮忙转换。
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
