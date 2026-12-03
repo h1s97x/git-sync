@@ -107,4 +107,27 @@ git --git-dir="$TGT" show-ref --verify --quiet refs/heads/feature ||
   fail "feature branch missing after all-branch push"
 pass "all-branch push pruned stale target branch"
 
+LFSSRC="$TMP/lfs-src"
+LFSCLONE="$TMP/lfs-clone"
+LFSTGT="$TMP/lfs-tgt.git"
+mkdir -p "$LFSSRC"
+git init -q "$LFSSRC"
+printf '*.bin filter=lfs diff=lfs merge=lfs -text\n' >"$LFSSRC/.gitattributes"
+dd if=/dev/urandom of="$LFSSRC/data.bin" bs=1024 count=64 2>/dev/null
+git -C "$LFSSRC" add .
+git -C "$LFSSRC" commit -qm lfs
+git init -q --bare "$LFSTGT"
+GIT_LFS_SKIP_SMUDGE=1 git clone -q "$LFSSRC" "$LFSCLONE"
+rm -rf "$LFSCLONE/.git/lfs/objects"
+
+(
+  cd "$LFSCLONE"
+  PLUGIN_TARGET_URL="$LFSTGT" PLUGIN_AUTH_TYPE=https \
+    PLUGIN_USERNAME=u PLUGIN_PASSWORD=p PLUGIN_BRANCH=main \
+    PLUGIN_SYNC_MODE=push run_entrypoint
+) || fail "push mode with missing LFS objects failed"
+[ "$(find "$LFSTGT/lfs/objects" -type f 2>/dev/null | wc -l)" -eq 1 ] ||
+  fail "LFS object was not pushed to target"
+pass "push mode fetched and pushed LFS object"
+
 echo "smoke tests passed"

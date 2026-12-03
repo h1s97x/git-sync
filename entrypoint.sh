@@ -195,7 +195,7 @@ if [ "$PLUGIN_SYNC_MODE" = "push" ] && [ -z "${PLUGIN_BRANCH:-}" ]; then
       echo "Error: Failed to fetch all branches from origin"
       exit 1
     fi
-    git update-ref -d refs/remotes/origin/HEAD 2>/dev/null || true
+    git symbolic-ref --delete refs/remotes/origin/HEAD 2>/dev/null || true
     PUSH_REFSPEC="refs/remotes/origin/*:refs/heads/*"
   fi
 fi
@@ -512,6 +512,14 @@ elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
     echo "Pull from target and push to origin completed successfully"
   fi
 else
+  # 推送前把 LFS 对象取到本地，否则 git lfs push 会因缺对象失败
+  if [ "$HAS_LFS_FILES" -gt 0 ] && git remote get-url origin >/dev/null 2>&1; then
+    echo "Fetching LFS objects from origin..."
+    if ! git lfs fetch --all origin; then
+      mark_failed "Failed to fetch LFS objects from origin"
+    fi
+  fi
+
   # 检查是否指定了特定分支
   if [ ! -z "$PLUGIN_BRANCH" ]; then
     echo "Checking if branch $PLUGIN_BRANCH exists locally..."
