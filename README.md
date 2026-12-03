@@ -66,7 +66,7 @@ jobs:
 
 GitHub 会把 `with:` 参数注入为 `INPUT_*`，入口脚本自动映射为 `PLUGIN_*`，因此参数含义与参数表完全一致。`dependabot` 创建的分支还需要配置 [Dependabot Secrets](https://docs.github.com/en/code-security/dependabot/troubleshooting-dependabot/troubleshooting-dependabot-on-github-actions#accessing-secrets)。
 
-在 GitHub Actions 中不指定 `branch` 时，脚本会先补齐 `origin` 的所有远程分支引用，再以 `refs/remotes/origin/*:refs/heads/*` 推送，确保全分支镜像生效。
+不指定 `branch` 时，只要仓库存在 `origin`，脚本会先补齐所有远程分支引用，再以 `refs/remotes/origin/*:refs/heads/*` 推送并加 `--prune`，确保全分支镜像生效且目标端多余分支会被删除；该行为在 GitHub Actions、CNB 和普通 Docker 中一致。
 
 发布到 Marketplace：推送 `v0.0.1` 这类版本 tag，创建 Release 时勾选 "Publish to GitHub Marketplace"。`action.yml` 默认 `image: Dockerfile`，每次运行构建镜像；若要提速，可先发布镜像再把 `image` 改为 `docker://<registry>/<image>:<tag>`，并保持镜像 tag 与 action tag 一致。
 
@@ -152,7 +152,7 @@ docker run --rm \
 | username | 否* | - | HTTPS 认证的用户名（*HTTPS 时必填） |
 | password | 否* | - | HTTPS 认证的密码或访问令牌（*HTTPS 时必填） |
 | ssh_key | 否* | - | SSH 私钥内容（*SSH 时必填） |
-| branch | 否 | - | 指定后只推这个分支，不指定时推送所有分支 |
+| branch | 否 | - | 指定后只推这个分支，不指定时镜像所有分支并删除目标端多余分支 |
 | force | 否 | false | 是否强制推送，只接受 `true` / `false`（`rebase` 模式内部始终强推；`pull` 模式会 rebase 历史，通常需要 `force: 'true'`） |
 | push_tags | 否 | false | 是否推送标签 |
 | git_user | 否 | Git Sync | Git 提交时的用户名 |

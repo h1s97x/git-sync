@@ -88,4 +88,23 @@ git --git-dir="$TGT" rev-parse -q --verify refs/tags/v-feature >/dev/null ||
   fail "tag v-feature was not pushed in rebase branch mode"
 pass "rebase mode created branch and pushed tags"
 
+ORIGIN="$TMP/origin.git"
+git init -q --bare "$ORIGIN"
+git -C "$SRC" remote add origin "$ORIGIN"
+git -C "$SRC" push -q origin main feature
+git --git-dir="$TGT" branch stale main
+
+(
+  cd "$SRC"
+  PLUGIN_TARGET_URL="$TGT" PLUGIN_AUTH_TYPE=https \
+    PLUGIN_USERNAME=u PLUGIN_PASSWORD=p PLUGIN_SYNC_MODE=push run_entrypoint
+) || fail "all-branch push mode failed"
+git --git-dir="$TGT" show-ref --verify --quiet refs/heads/stale &&
+  fail "stale target branch was not pruned"
+git --git-dir="$TGT" show-ref --verify --quiet refs/heads/main ||
+  fail "main branch missing after all-branch push"
+git --git-dir="$TGT" show-ref --verify --quiet refs/heads/feature ||
+  fail "feature branch missing after all-branch push"
+pass "all-branch push pruned stale target branch"
+
 echo "smoke tests passed"

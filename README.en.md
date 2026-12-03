@@ -66,7 +66,7 @@ jobs:
 
 GitHub injects every `with:` key as `INPUT_*`; the entrypoint maps those to `PLUGIN_*` automatically, so the inputs below behave exactly like the parameter table. Branches created by `dependabot` additionally need [Dependabot Secrets](https://docs.github.com/en/code-security/dependabot/troubleshooting-dependabot/troubleshooting-dependabot-on-github-actions#accessing-secrets).
 
-When no `branch` is given in GitHub Actions, the entrypoint first fetches all remote branch refs from `origin` and pushes with `refs/remotes/origin/*:refs/heads/*`, so mirroring all branches actually works.
+When no `branch` is given and an `origin` remote exists, the entrypoint first fetches all remote branch refs and pushes with `refs/remotes/origin/*:refs/heads/*` plus `--prune`, so stale branches on the target are removed. This behaves the same in GitHub Actions, CNB, and plain Docker.
 
 To publish on the Marketplace, push a version tag such as `v0.0.1` and check "Publish to GitHub Marketplace" when creating the Release. `action.yml` uses `image: Dockerfile`, which builds the image on every run; to speed this up, publish the image first and switch `image` to `docker://<registry>/<image>:<tag>`, keeping the image tag aligned with the action tag.
 
@@ -152,7 +152,7 @@ You can also publish the built image to your own registry and invoke it from any
 | username | No* | - | Username for HTTPS auth (*required for HTTPS) |
 | password | No* | - | Password or access token for HTTPS (*required for HTTPS) |
 | ssh_key | No* | - | SSH private key content (*required for SSH) |
-| branch | No | - | Push only this branch; all branches when unset |
+| branch | No | - | Push only this branch; when unset, mirror all branches and prune stale ones on the target |
 | force | No | false | Force push, accepts `true` / `false` only (`rebase` always force pushes internally; `pull` rebases history and usually needs `force: 'true'`) |
 | push_tags | No | false | Push tags |
 | git_user | No | Git Sync | Git committer name |

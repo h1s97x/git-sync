@@ -19,7 +19,8 @@
       YAML 结构校验与容器构建冒烟测试仍待补。
 - [ ] 引入 `shellcheck` 到 CI，清理现有告警。
 - [ ] 补一次 `action.yml` 的完整 YAML 解析验证（本地环境没有 YAML 解析器，此前只做过文本结构检查）。
-- [ ] 评估基础镜像升级（`alpine:3.18`）与非 root 运行。
+- [x] 基础镜像升级到 Alpine 3.22 并固定多架构 manifest digest。
+- [ ] 评估非 root 运行与多架构镜像发布（当前仍以 root 运行、只发布 amd64）。
 
 ## 版本演进
 

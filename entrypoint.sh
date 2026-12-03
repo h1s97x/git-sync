@@ -152,7 +152,7 @@ git config --global --add safe.directory "$(pwd)"
 
 
 # 检查是否使用了 Git LFS
-HAS_LFS_FILES=$(git lfs ls-files 2>/dev/null | wc -l || echo "0")
+HAS_LFS_FILES=$(git lfs ls-files --all 2>/dev/null | wc -l || echo "0")
 if [ "$HAS_LFS_FILES" -gt 0 ]; then
   # 输出 LFS 文件列表
   echo "Git LFS files found:" $HAS_LFS_FILES
@@ -185,17 +185,19 @@ git remote set-url target "$PLUGIN_TARGET_URL" || true
 echo "Remote repositories:"
 git remote -v
 
-# GitHub Actions 的 checkout 默认只取触发分支，git push --all 推不出全部分支。
-# 仅在 GitHub Actions 的全分支推送模式下补齐 origin 的远程引用。
+# 全分支推送时补齐 origin 的远程引用，避免只推当前 checkout 的分支。
+# 只要存在 origin 就走统一路径，不再区分 GitHub Actions / CNB。
 PUSH_REFSPEC=""
-if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ "$PLUGIN_SYNC_MODE" = "push" ] && [ -z "${PLUGIN_BRANCH:-}" ]; then
-  echo "GitHub Actions detected: fetching all branches from origin..."
-  if ! git fetch origin --prune ${PLUGIN_FETCH_OPTIONS:-} '+refs/heads/*:refs/remotes/origin/*'; then
-    echo "Error: Failed to fetch all branches from origin"
-    exit 1
+if [ "$PLUGIN_SYNC_MODE" = "push" ] && [ -z "${PLUGIN_BRANCH:-}" ]; then
+  if git remote get-url origin >/dev/null 2>&1; then
+    echo "Fetching all branches from origin..."
+    if ! git fetch origin --prune ${PLUGIN_FETCH_OPTIONS:-} '+refs/heads/*:refs/remotes/origin/*'; then
+      echo "Error: Failed to fetch all branches from origin"
+      exit 1
+    fi
+    git update-ref -d refs/remotes/origin/HEAD 2>/dev/null || true
+    PUSH_REFSPEC="refs/remotes/origin/*:refs/heads/*"
   fi
-  git update-ref -d refs/remotes/origin/HEAD 2>/dev/null || true
-  PUSH_REFSPEC="refs/remotes/origin/*:refs/heads/*"
 fi
 
 if [ "$PLUGIN_PUSH_TAGS" = "true" ]; then
@@ -557,7 +559,7 @@ else
     else
       PUSH_TARGET="--all"
     fi
-    if ! git push target "$PUSH_TARGET" $FORCE_FLAG; then
+    if ! git push target --prune "$PUSH_TARGET" $FORCE_FLAG; then
       echo "Error: Failed to push all branches"
       exit 1
     fi
