@@ -20,13 +20,40 @@ set -e
 
 # 检查必要的参数
 if [ -z "$PLUGIN_TARGET_URL" ]; then
-  echo "Error: TARGET_URL is required"
+  echo "Error: TARGET_URL is required" >&2
   exit 1
 fi
 
 if [ -z "$PLUGIN_AUTH_TYPE" ]; then
   PLUGIN_AUTH_TYPE="https"
 fi
+
+if [ "$PLUGIN_AUTH_TYPE" = "https" ] && { [ -z "$PLUGIN_USERNAME" ] || [ -z "$PLUGIN_PASSWORD" ]; }; then
+  echo "Error: USERNAME and PASSWORD are required for HTTPS auth" >&2
+  exit 1
+fi
+
+SYNC_FAILED=0
+
+urlencode() {
+  printf '%s' "$1" | sed \
+    -e 's/%/%25/g' \
+    -e 's/ /%20/g' \
+    -e 's/:/%3A/g' \
+    -e 's#/#%2F#g' \
+    -e 's/@/%40/g' \
+    -e 's/?/%3F/g' \
+    -e 's/#/%23/g' \
+    -e 's/\[/%5B/g' \
+    -e 's/\]/%5D/g' \
+    -e 's/&/%26/g' \
+    -e 's/+/%2B/g'
+}
+
+mark_failed() {
+  SYNC_FAILED=1
+  echo "Error: $*" >&2
+}
 
 # 未知模式直接失败，避免静默退化成 push；布尔值只接受 true/false
 case "${PLUGIN_SYNC_MODE:-push}" in
@@ -102,13 +129,13 @@ setup_ssh() {
 }
 
 setup_https() {
-  if [ ! -z "$PLUGIN_USERNAME" ] && [ ! -z "$PLUGIN_PASSWORD" ]; then
-    # 从 URL 中提取域名
-    DOMAIN=$(echo "$PLUGIN_TARGET_URL" | sed -E 's/https?:\/\///' | cut -d'/' -f1)
-    git config --global credential.helper store
-    echo "https://$PLUGIN_USERNAME:$PLUGIN_PASSWORD@$DOMAIN" > $HOME/.git-credentials
-    chmod 600 $HOME/.git-credentials
-  fi
+  # 从 URL 中提取域名
+  DOMAIN=$(echo "$PLUGIN_TARGET_URL" | sed -E 's/https?:\/\///' | cut -d'/' -f1)
+  USER_ENC=$(urlencode "$PLUGIN_USERNAME")
+  PASS_ENC=$(urlencode "$PLUGIN_PASSWORD")
+  git config --global credential.helper store
+  echo "https://$USER_ENC:$PASS_ENC@$DOMAIN" > "$HOME/.git-credentials"
+  chmod 600 "$HOME/.git-credentials"
 }
 
 # 配置 Git
@@ -196,24 +223,30 @@ if [ "$PLUGIN_SYNC_MODE" = "rebase" ]; then
   # 创建临时裸仓库作为中转
   BARE_DIR=$(mktemp -d)
   echo "Created bare repository: $BARE_DIR"
-  git init --bare $BARE_DIR
+  git init --bare "$BARE_DIR"
+
+  cleanup_rebase() {
+    cd "$SOURCE_DIR" 2>/dev/null || true
+    rm -rf "$WORK_DIR" "$BARE_DIR"
+  }
+  trap cleanup_rebase EXIT HUP INT TERM
 
   # 设置目标仓库认证
   TARGET_REPO_URL="$PLUGIN_TARGET_URL"
   if [ "$PLUGIN_AUTH_TYPE" = "https" ] && [ ! -z "$PLUGIN_USERNAME" ] && [ ! -z "$PLUGIN_PASSWORD" ]; then
-    # 提取域名并重构带认证的URL
+    # 提取域名并重构带认证的URL（凭据需 URL 编码）
     DOMAIN=$(echo "$PLUGIN_TARGET_URL" | sed -E 's/https?:\/\///' | cut -d'/' -f1)
     PATH_PART=$(echo "$PLUGIN_TARGET_URL" | sed -E 's/https?:\/\/[^\/]+//')
-    TARGET_REPO_URL="https://$PLUGIN_USERNAME:$PLUGIN_PASSWORD@$DOMAIN$PATH_PART"
+    USER_ENC=$(urlencode "$PLUGIN_USERNAME")
+    PASS_ENC=$(urlencode "$PLUGIN_PASSWORD")
+    TARGET_REPO_URL="https://$USER_ENC:$PASS_ENC@$DOMAIN$PATH_PART"
   fi
 
   # 克隆目标仓库到工作区
   echo "Cloning target repo..."
   cd $WORK_DIR
   if ! git clone "$TARGET_REPO_URL" .; then
-    echo "Error: Failed to clone target repository"
-    cd $SOURCE_DIR
-    rm -rf $WORK_DIR $BARE_DIR
+    mark_failed "Failed to clone target repository"
     exit 1
   fi
 
@@ -230,14 +263,12 @@ if [ "$PLUGIN_SYNC_MODE" = "rebase" ]; then
 
   # 获取源仓库的更新（包含 tag）
   if ! git fetch source --tags ${PLUGIN_FETCH_OPTIONS:-}; then
-    echo "Error: Failed to fetch from source repository"
-    cd $SOURCE_DIR
-    rm -rf $WORK_DIR $BARE_DIR
+    mark_failed "Failed to fetch from source repository"
     exit 1
   fi
 
-  # 获取所有分支并处理
-  BRANCHES=$(git branch -r | grep "source/" | sed 's/source\///')
+  # 获取源仓库分支（排除 HEAD 伪引用）
+  BRANCHES=$(git for-each-ref --format='%(refname:short)' refs/remotes/source | sed 's|^source/||' | grep -v '^HEAD$' || true)
 
   # 检查是否有指定分支
   if [ ! -z "$PLUGIN_BRANCH" ]; then
@@ -247,77 +278,100 @@ if [ "$PLUGIN_SYNC_MODE" = "rebase" ]; then
   # 在处理分支前添加一个变量跟踪成功的分支
   SUCCESSFUL_BRANCHES=""
 
-  # 修改处理分支的部分
   for branch in $BRANCHES; do
     echo "Processing branch: $branch"
-    git checkout $branch 2>/dev/null || git checkout -b $branch
+    NEEDS_REBASE=true
 
-    # 执行rebase
-    if git rebase source/$branch; then
-      # 推送到临时裸仓库
-      git push staging $branch --force
-      # 记录成功的分支
-      SUCCESSFUL_BRANCHES="$SUCCESSFUL_BRANCHES $branch"
+    if git show-ref --verify --quiet "refs/heads/$branch"; then
+      if ! git checkout "$branch"; then
+        git rebase --abort 2>/dev/null || true
+        mark_failed "Failed to checkout local branch $branch"
+        continue
+      fi
     else
-      echo "Warning: Rebase failed for branch $branch, skipping"
-      # 检查是否有rebase正在进行中，再尝试中止它
-      git rebase --abort 2>/dev/null || true
+      echo "Branch $branch not found on target, creating from source/$branch"
+      if ! git checkout -b "$branch" "source/$branch"; then
+        git rebase --abort 2>/dev/null || true
+        mark_failed "Failed to create branch $branch from source/$branch"
+        continue
+      fi
+      NEEDS_REBASE=false
     fi
+
+    if [ "$NEEDS_REBASE" = "true" ]; then
+      if ! git rebase "source/$branch"; then
+        echo "Warning: Rebase failed for branch $branch, skipping" >&2
+        git rebase --abort 2>/dev/null || true
+        mark_failed "Rebase failed for branch $branch"
+        continue
+      fi
+    fi
+
+    if ! git push staging "$branch" --force; then
+      mark_failed "Failed to push branch $branch to staging"
+      continue
+    fi
+    SUCCESSFUL_BRANCHES="$SUCCESSFUL_BRANCHES $branch"
   done
 
   # 处理LFS文件
   if [ "$HAS_LFS_FILES" -gt 0 ]; then
     echo "Handling LFS objects..."
-    git lfs fetch source
-    git lfs push staging --all || echo "Warning: Failed to push LFS objects to staging"
+    if ! git lfs fetch source; then
+      mark_failed "Failed to fetch LFS objects from source"
+    fi
+    if ! git lfs push staging --all; then
+      mark_failed "Failed to push LFS objects to staging"
+    fi
   fi
 
   # 处理标签
-  if [ "$PLUGIN_PUSH_TAGS" = "true" ]; then
-    echo "Pushing tags to staging"
-    git push staging --tags --force
+  if [ "$PLUGIN_PUSH_TAGS" = "true" ] && ! git push staging --tags --force; then
+    mark_failed "Failed to push tags to staging"
   fi
 
   # 修改推送部分
   echo "Pushing all changes from staging to target repository"
-  cd $BARE_DIR
+  cd "$BARE_DIR"
 
   # 添加目标仓库作为远程仓库
   git remote add target "$PLUGIN_TARGET_URL"
 
   # 只有当有成功rebase的分支时才推送
   if [ -n "$SUCCESSFUL_BRANCHES" ]; then
-    # 推送所有成功的分支到目标仓库
     if [ -n "$PLUGIN_BRANCH" ]; then
-      # 检查指定的分支是否在成功列表中
-      if echo "$SUCCESSFUL_BRANCHES" | grep -q "$PLUGIN_BRANCH"; then
-        git push target $PLUGIN_BRANCH --force
+      branch_was_successful=false
+      for branch in $SUCCESSFUL_BRANCHES; do
+        [ "$branch" = "$PLUGIN_BRANCH" ] && branch_was_successful=true
+      done
+      if [ "$branch_was_successful" = "true" ]; then
+        if ! git push target "$PLUGIN_BRANCH" --force; then
+          mark_failed "Failed to push branch $PLUGIN_BRANCH to target"
+        fi
       else
-        echo "Specified branch $PLUGIN_BRANCH was not successfully rebased, nothing to push"
+        mark_failed "Specified branch $PLUGIN_BRANCH was not successfully rebased, nothing to push"
       fi
     else
-      # 逐个推送成功的分支
       for branch in $SUCCESSFUL_BRANCHES; do
         echo "Pushing successfully rebased branch: $branch"
-        git push target $branch --force
+        if ! git push target "$branch" --force; then
+          mark_failed "Failed to push branch $branch to target"
+        fi
       done
 
-      if [ "$PLUGIN_PUSH_TAGS" = "true" ]; then
-        git push target --tags --force
+      if [ "$PLUGIN_PUSH_TAGS" = "true" ] && ! git push target --tags --force; then
+        mark_failed "Failed to push tags to target"
       fi
     fi
   else
-    echo "Error: No branches were successfully rebased"
-    REBASE_FAILED=1
+    mark_failed "No branches were successfully rebased"
   fi
 
-  # 清理
-  cd $SOURCE_DIR
-  rm -rf $WORK_DIR $BARE_DIR
-  if [ "${REBASE_FAILED:-0}" = "1" ]; then
-    exit 1
+  # 清理由 trap 完成；这里只恢复目录
+  cd "$SOURCE_DIR"
+  if [ "$SYNC_FAILED" -eq 0 ]; then
+    echo "Rebase sync completed successfully"
   fi
-  echo "Rebase sync completed successfully"
 elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
   echo "Performing pull sync from remote repository..."
   
@@ -351,21 +405,19 @@ elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
     # 拉取并rebase远程分支
     echo "Pulling changes from target/$PLUGIN_BRANCH with rebase..."
     if ! git pull --rebase target "$PLUGIN_BRANCH"; then
-      echo "Error: Failed to pull changes from target/$PLUGIN_BRANCH"
-      echo "Rebase conflicts detected. You may need to resolve conflicts manually"
-      echo "After resolving conflicts, run: git rebase --continue"
+      git rebase --abort 2>/dev/null || true
+      mark_failed "Failed to pull changes from target/$PLUGIN_BRANCH; rebase aborted"
       exit 1
     fi
-    
+
     if ! git lfs pull target; then
-      echo "Warning: Failed to pull LFS objects"
+      mark_failed "Failed to pull LFS objects"
     fi
 
     # 推送到 origin
     echo "Pushing changes to origin/$PLUGIN_BRANCH..."
     if ! git push origin "$PLUGIN_BRANCH" --force; then
-      echo "Warning: Failed to push changes to origin/$PLUGIN_BRANCH"
-      echo "This might be due to permission issues or network problems"
+      mark_failed "Failed to push changes to origin/$PLUGIN_BRANCH"
     fi
     
   else
@@ -389,36 +441,41 @@ elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
       # 检查本地分支是否存在
       if git rev-parse --verify "$branch" >/dev/null 2>&1; then
         echo "Local branch $branch exists, switching and pulling with rebase..."
-        git checkout "$branch"
+        if ! git checkout "$branch"; then
+          git rebase --abort 2>/dev/null || true
+          mark_failed "Failed to checkout branch $branch"
+          continue
+        fi
 
         if ! git pull --rebase target "$branch"; then
-          echo "Warning: Failed to pull changes for branch $branch with rebase, skipping..."
-          echo "Branch $branch may have rebase conflicts that need manual resolution"
+          git rebase --abort 2>/dev/null || true
+          mark_failed "Rebase failed for branch $branch, aborting rebase"
           continue
         fi
 
         if ! git lfs pull target; then
-          echo "Warning: Failed to pull LFS objects"
+          mark_failed "Failed to pull LFS objects for branch $branch"
         fi
         # 推送到 origin
         echo "Pushing changes to origin/$branch..."
         if ! git push origin "$branch" --force; then
-          echo "Warning: Failed to push changes to origin/$branch"
+          mark_failed "Failed to push branch $branch to origin"
         fi
       else
         echo "Creating new local branch $branch from target/$branch..."
         if ! git checkout -b "$branch" "target/$branch"; then
-          echo "Warning: Failed to create branch $branch, skipping..."
+          git rebase --abort 2>/dev/null || true
+          mark_failed "Failed to create branch $branch from target/$branch"
           continue
         fi
-        
+
         if ! git lfs pull target; then
-          echo "Warning: Failed to pull LFS objects"
+          mark_failed "Failed to pull LFS objects for branch $branch"
         fi
         # 推送新分支到 origin
         echo "Pushing new branch $branch to origin..."
         if ! git push origin "$branch" --force; then
-          echo "Warning: Failed to push new branch $branch to origin"
+          mark_failed "Failed to push new branch $branch to origin"
         fi
       fi
     done
@@ -434,15 +491,17 @@ elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
   if [ "$PLUGIN_PUSH_TAGS" = "true" ]; then
     echo "Fetching tags from target repository..."
     if ! git fetch target --tags ${PLUGIN_FETCH_OPTIONS:-}; then
-        echo "Warning: Failed to fetch tags from target"
+      mark_failed "Failed to fetch tags from target"
     fi
     echo "Pushing tags to origin..."
     if ! git push origin --tags --force; then
-        echo "Warning: Failed to push tags to origin"
+      mark_failed "Failed to push tags to origin"
     fi
   fi
-  
-  echo "Pull from target and push to origin completed successfully"
+
+  if [ "$SYNC_FAILED" -eq 0 ]; then
+    echo "Pull from target and push to origin completed successfully"
+  fi
 else
   # 检查是否指定了特定分支
   if [ ! -z "$PLUGIN_BRANCH" ]; then
@@ -466,7 +525,7 @@ else
     if [ "$HAS_LFS_FILES" -gt 0 ]; then
       echo "Pushing LFS objects for branch $PLUGIN_BRANCH..."
       if ! git lfs push target "$PLUGIN_BRANCH"; then
-        echo "Warning: Failed to push LFS objects, continuing with regular push..."
+        mark_failed "Failed to push LFS objects for branch $PLUGIN_BRANCH"
       fi
     fi
 
@@ -482,7 +541,7 @@ else
     if [ "$HAS_LFS_FILES" -gt 0 ]; then
       echo "Pushing LFS objects..."
       if ! git lfs push target --all; then
-        echo "Warning: Failed to push LFS objects, continuing with regular push..."
+        mark_failed "Failed to push LFS objects"
       fi
     fi
 
@@ -504,4 +563,9 @@ else
       exit 1
     fi
   fi
+fi
+
+if [ "$SYNC_FAILED" -ne 0 ]; then
+  echo "Error: sync completed with failures" >&2
+  exit 1
 fi
