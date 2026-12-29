@@ -207,4 +207,57 @@ if grep -q "TOPSECRET123" "$TMP/out"; then
 fi
 pass "rebase HTTPS clone keeps credentials out of command line and logs"
 
+# pull 模式：清理陈旧 remote-tracking ref，并同步目标端新增分支
+PULLSRC="$TMP/pull-src"
+PULLORIGIN="$TMP/pull-origin.git"
+PULLTGT="$TMP/pull-tgt.git"
+mkdir -p "$PULLSRC"
+git init -q "$PULLSRC"
+echo init >"$PULLSRC/file"
+git -C "$PULLSRC" add file
+git -C "$PULLSRC" commit -qm init
+git init -q --bare "$PULLORIGIN"
+git init -q --bare "$PULLTGT"
+git -C "$PULLSRC" remote add origin "$PULLORIGIN"
+git -C "$PULLSRC" remote add target "$PULLTGT"
+git -C "$PULLSRC" push -q origin main
+git -C "$PULLSRC" push -q target main
+git --git-dir="$PULLTGT" branch from-target main
+git -C "$PULLSRC" update-ref refs/remotes/target/stale "$(git -C "$PULLSRC" rev-parse main)"
+
+(
+  cd "$PULLSRC"
+  PLUGIN_TARGET_URL="$PULLTGT" PLUGIN_AUTH_TYPE=https \
+    PLUGIN_USERNAME=u PLUGIN_PASSWORD=p PLUGIN_FORCE=true \
+    PLUGIN_SYNC_MODE=pull run_entrypoint
+) || fail "pull mode failed"
+git --git-dir="$PULLORIGIN" show-ref --verify --quiet refs/heads/from-target ||
+  fail "pull mode did not push new target branch to origin"
+git -C "$PULLSRC" show-ref --verify --quiet refs/remotes/target/stale &&
+  fail "pull mode kept stale target remote-tracking ref"
+git -C "$PULLSRC" show-ref --verify --quiet refs/heads/stale &&
+  fail "pull mode processed stale target branch"
+pass "pull mode syncs branches and prunes stale target refs"
+
+# pull 指定分支不存在时应明确报错（不能被相似分支名骗过）
+PULLMISS="$TMP/pull-miss-src"
+PULLMISS_ORIGIN="$TMP/pull-miss-origin.git"
+PULLMISS_TGT="$TMP/pull-miss-tgt.git"
+mkdir -p "$PULLMISS"
+git init -q "$PULLMISS"
+echo init >"$PULLMISS/file"
+git -C "$PULLMISS" add file
+git -C "$PULLMISS" commit -qm init
+git init -q --bare "$PULLMISS_ORIGIN"
+git init -q --bare "$PULLMISS_TGT"
+git -C "$PULLMISS" remote add origin "$PULLMISS_ORIGIN"
+git -C "$PULLMISS" remote add target "$PULLMISS_TGT"
+git -C "$PULLMISS" push -q target main:refs/heads/foo-main
+if (cd "$PULLMISS" && PLUGIN_TARGET_URL="$PULLMISS_TGT" PLUGIN_AUTH_TYPE=https \
+  PLUGIN_USERNAME=u PLUGIN_PASSWORD=p PLUGIN_BRANCH=main \
+  PLUGIN_SYNC_MODE=pull run_entrypoint); then
+  fail "missing pull branch should exit non-zero"
+fi
+pass "pull mode rejects missing requested branch"
+
 echo "smoke tests passed"

@@ -414,7 +414,7 @@ elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
   
   # 获取远程仓库的最新信息
   echo "Fetching from target repository..."
-  if ! git fetch target ${PLUGIN_FETCH_OPTIONS:-}; then
+  if ! git fetch target --prune ${PLUGIN_FETCH_OPTIONS:-}; then
     echo "Error: Failed to fetch from target repository"
     exit 1
   fi
@@ -425,7 +425,7 @@ elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
     echo "Processing specified branch: $PLUGIN_BRANCH"
     
     # 检查远程分支是否存在
-    if ! git ls-remote --heads target "$PLUGIN_BRANCH" | grep -q "$PLUGIN_BRANCH"; then
+    if ! git ls-remote --exit-code --heads target "refs/heads/$PLUGIN_BRANCH" >/dev/null 2>&1; then
       echo "Error: Branch $PLUGIN_BRANCH does not exist on remote repository"
       exit 1
     fi
@@ -461,7 +461,7 @@ elif [ "$PLUGIN_SYNC_MODE" = "pull" ]; then
     echo "Processing all branches from remote repository..."
     
     # 获取所有远程分支
-    REMOTE_BRANCHES=$(git branch -r | grep "target/" | sed 's/target\///' | grep -v "HEAD")
+    REMOTE_BRANCHES=$(git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/target | grep -vx 'HEAD' || true)
     
     if [ -z "$REMOTE_BRANCHES" ]; then
       echo "No remote branches found"
