@@ -66,7 +66,7 @@ jobs:
 
 GitHub injects every `with:` key as `INPUT_*`; the entrypoint maps those to `PLUGIN_*` automatically, so the inputs below behave exactly like the parameter table. Branches created by `dependabot` additionally need [Dependabot Secrets](https://docs.github.com/en/code-security/dependabot/troubleshooting-dependabot/troubleshooting-dependabot-on-github-actions#accessing-secrets).
 
-When no `branch` is given (`push` mode) and an `origin` remote exists, the entrypoint first fetches all remote branch refs and pushes with `refs/remotes/origin/*:refs/heads/*` plus `--prune`, so stale branches on the target are removed. This behaves the same in GitHub Actions, CNB, and plain Docker. Failures when fetching remote branches or tags exit non-zero. The repository must have full history: shallow checkouts fail with a clear error, so use `fetch-depth: 0` and never pass `--depth` in `fetch_options`.
+When no `branch` is given (`push` mode) and an `origin` remote exists, the entrypoint first fetches all remote branch refs and pushes with `refs/remotes/origin/*:refs/heads/*` plus `--prune`, so stale branches on the target are removed. Without an `origin` remote it falls back to pushing the local branches (`--all`). This behaves the same in GitHub Actions, CNB, and plain Docker. Failures when fetching remote branches or tags exit non-zero. The repository must have full history: shallow checkouts fail with a clear error, so use `fetch-depth: 0` and never pass `--depth` in `fetch_options`.
 
 To publish on the Marketplace, push a version tag such as `v0.0.1` and check "Publish to GitHub Marketplace" when creating the Release. `action.yml` uses `image: Dockerfile`, which builds the image on every run; to speed this up, publish the image first and switch `image` to `docker://<registry>/<image>:<tag>`, keeping the image tag aligned with the action tag.
 
@@ -106,6 +106,10 @@ on:
   schedule:
     - cron: "0 1 * * *"
 
+concurrency:
+  group: git-sync-pull
+  cancel-in-progress: false
+
 jobs:
   pull:
     runs-on: ubuntu-latest
@@ -122,9 +126,10 @@ jobs:
           username: <your-username>
           password: ${{ secrets.GIT_SYNC_TOKEN }}
           sync_mode: pull
+          force: 'true' # rebase rewrites history; pushing back to origin usually needs a force push
 ```
 
-`pull` mode pushes the fetched branches to `origin`, so the job needs `contents: write`. Configure syncing on one side only to avoid a loop. Since rebase rewrites history, force push is not enabled by default; using this mode usually requires setting `force: 'true'` explicitly to push back to `origin`.
+`pull` mode pushes the fetched branches to `origin`, so the job needs `contents: write`. Configure syncing on one side only to avoid a loop. Since rebase rewrites history, force push is not enabled by default; using this mode usually requires setting `force: 'true'` explicitly to push back to `origin`. `pull` syncs branches that exist or are added on the target and does not delete branches on `origin` that were removed from the target; fetching prunes stale remote-tracking refs left by deleted target branches.
 
 ## Using with Docker in other CI systems or locally
 

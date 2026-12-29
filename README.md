@@ -66,7 +66,7 @@ jobs:
 
 GitHub 会把 `with:` 参数注入为 `INPUT_*`，入口脚本自动映射为 `PLUGIN_*`，因此参数含义与参数表完全一致。`dependabot` 创建的分支还需要配置 [Dependabot Secrets](https://docs.github.com/en/code-security/dependabot/troubleshooting-dependabot/troubleshooting-dependabot-on-github-actions#accessing-secrets)。
 
-不指定 `branch` 时（`push` 模式），只要仓库存在 `origin`，脚本会先补齐所有远程分支引用，再以 `refs/remotes/origin/*:refs/heads/*` 推送并加 `--prune`，确保全分支镜像生效且目标端多余分支会被删除；该行为在 GitHub Actions、CNB 和普通 Docker 中一致。抓取远程分支或标签失败会直接报错并以非零状态退出。仓库必须保留完整历史：浅克隆会直接报错（浅抓取无法推送），请使用 `fetch-depth: 0`，不要在 `fetch_options` 里传 `--depth`。
+不指定 `branch` 时（`push` 模式），只要仓库存在 `origin`，脚本会先补齐所有远程分支引用，再以 `refs/remotes/origin/*:refs/heads/*` 推送并加 `--prune`，确保全分支镜像生效且目标端多余分支会被删除；若仓库没有 `origin` remote，则退化为只推送本地已有分支（`--all`）。该行为在 GitHub Actions、CNB 和普通 Docker 中一致。抓取远程分支或标签失败会直接报错并以非零状态退出。仓库必须保留完整历史：浅克隆会直接报错（浅抓取无法推送），请使用 `fetch-depth: 0`，不要在 `fetch_options` 里传 `--depth`。
 
 发布到 Marketplace：推送 `v0.0.1` 这类版本 tag，创建 Release 时勾选 "Publish to GitHub Marketplace"。`action.yml` 默认 `image: Dockerfile`，每次运行构建镜像；若要提速，可先发布镜像再把 `image` 改为 `docker://<registry>/<image>:<tag>`，并保持镜像 tag 与 action tag 一致。
 
@@ -106,6 +106,10 @@ on:
   schedule:
     - cron: "0 1 * * *"
 
+concurrency:
+  group: git-sync-pull
+  cancel-in-progress: false
+
 jobs:
   pull:
     runs-on: ubuntu-latest
@@ -122,9 +126,10 @@ jobs:
           username: <your-username>
           password: ${{ secrets.GIT_SYNC_TOKEN }}
           sync_mode: pull
+          force: 'true' # rebase 会改写历史，推回 origin 通常需要强推
 ```
 
-`pull` 模式会把目标仓库的分支同步到 `origin`，因此 job 需要 `contents: write` 权限；建议只在一侧配置同步，避免双向循环。由于 rebase 会改写历史，默认不启用强推，使用该模式时通常需要显式设置 `force: 'true'` 才能推回 `origin`。
+`pull` 模式会把目标仓库的分支同步到 `origin`，因此 job 需要 `contents: write` 权限；建议只在一侧配置同步，避免双向循环。由于 rebase 会改写历史，默认不启用强推，使用该模式时通常需要显式设置 `force: 'true'` 才能推回 `origin`。`pull` 只同步 target 上存在或新增的分支，不会删除 `origin` 上已被 target 删除的分支；拉取时会清理 target 端已删除分支留下的陈旧 remote-tracking ref。
 
 ## 在其他 CI 或本地使用 Docker
 
