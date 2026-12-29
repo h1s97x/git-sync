@@ -26,7 +26,7 @@ inputs:
     description: 'Sync only this branch. Leave empty to sync all branches.'
     required: false
   force:
-    description: 'Force push. Must be true or false.'
+    description: 'Force push. Accepts true or false (also 1 or 0).'
     required: false
     default: 'false'
   push_tags:
@@ -47,7 +47,7 @@ inputs:
     description: 'Custom Git host to add to SSH known_hosts'
     required: false
   fetch_options:
-    description: 'Extra options passed to git fetch, e.g. --depth=1'
+    description: 'Extra options passed to git fetch (full history is required; do not use --depth)'
     required: false
 
 # To skip the per-run image build, publish the image first and replace the

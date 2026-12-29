@@ -13,6 +13,8 @@ git config --global user.email "test@example.com"
 git config --global init.defaultBranch main
 git config --global commit.gpgsign false
 git config --global tag.gpgsign false
+# 临时目录里的测试仓库不启用 fsmonitor，避免 Windows 上残留 daemon 拖慢/占用目录
+git config --global core.fsmonitor false
 
 fail() {
   echo "FAIL: $*" >&2
@@ -129,5 +131,80 @@ rm -rf "$LFSCLONE/.git/lfs/objects"
 [ "$(find "$LFSTGT/lfs/objects" -type f 2>/dev/null | wc -l)" -eq 1 ] ||
   fail "LFS object was not pushed to target"
 pass "push mode fetched and pushed LFS object"
+
+# 抓 tag 失败必须显式报错，不能只打 Warning 继续
+TAGFAIL="$TMP/tagfail-src"
+mkdir -p "$TAGFAIL"
+git init -q "$TAGFAIL"
+echo x >"$TAGFAIL/file"
+git -C "$TAGFAIL" add file
+git -C "$TAGFAIL" commit -qm init
+git -C "$TAGFAIL" tag v-local
+git -C "$TAGFAIL" remote add origin "$TMP/missing-origin.git"
+TAGFAIL_TGT="$TMP/tagfail-tgt.git"
+git init -q --bare "$TAGFAIL_TGT"
+if (cd "$TAGFAIL" && PLUGIN_TARGET_URL="$TAGFAIL_TGT" PLUGIN_AUTH_TYPE=https \
+  PLUGIN_USERNAME=u PLUGIN_PASSWORD=p PLUGIN_BRANCH=main PLUGIN_PUSH_TAGS=true \
+  PLUGIN_SYNC_MODE=push run_entrypoint); then
+  fail "tag fetch failure should exit non-zero"
+fi
+grep -q "Failed to fetch tags from origin" "$TMP/out" || {
+  cat "$TMP/out" >&2
+  fail "tag fetch failure was not reported"
+}
+pass "tag fetch failure is fatal"
+
+# 单分支按需 fetch 失败不能吞错
+if (cd "$TAGFAIL" && PLUGIN_TARGET_URL="$TAGFAIL_TGT" PLUGIN_AUTH_TYPE=https \
+  PLUGIN_USERNAME=u PLUGIN_PASSWORD=p PLUGIN_BRANCH=remote-only \
+  PLUGIN_SYNC_MODE=push run_entrypoint); then
+  fail "single-branch fetch failure should exit non-zero"
+fi
+grep -q "Failed to fetch branch remote-only from origin" "$TMP/out" || {
+  cat "$TMP/out" >&2
+  fail "single-branch fetch failure was not reported"
+}
+pass "single-branch fetch failure is fatal"
+
+# 浅仓库直接明确报错，而不是推到远端才被拒
+SHALLOW_SRC="$TMP/shallow-src"
+mkdir -p "$SHALLOW_SRC"
+git init -q "$SHALLOW_SRC"
+echo one >"$SHALLOW_SRC/file"
+git -C "$SHALLOW_SRC" add file
+git -C "$SHALLOW_SRC" commit -qm c1
+echo two >>"$SHALLOW_SRC/file"
+git -C "$SHALLOW_SRC" commit -qam c2
+SHALLOW="$TMP/shallow"
+git clone -q --depth=1 --no-local "$SHALLOW_SRC" "$SHALLOW"
+[ "$(git -C "$SHALLOW" rev-parse --is-shallow-repository)" = "true" ] ||
+  fail "shallow clone setup failed"
+SHALLOW_TGT="$TMP/shallow-tgt.git"
+git init -q --bare "$SHALLOW_TGT"
+if (cd "$SHALLOW" && PLUGIN_TARGET_URL="$SHALLOW_TGT" PLUGIN_AUTH_TYPE=https \
+  PLUGIN_USERNAME=u PLUGIN_PASSWORD=p PLUGIN_BRANCH=main \
+  PLUGIN_SYNC_MODE=push run_entrypoint); then
+  fail "shallow repository should be rejected"
+fi
+grep -q "shallow" "$TMP/out" || {
+  cat "$TMP/out" >&2
+  fail "shallow rejection message missing"
+}
+pass "shallow repository rejected"
+
+# rebase 的 HTTPS 克隆不能把凭据拼进命令行 URL 或日志
+if (cd "$SRC" && GIT_TRACE=1; export GIT_TRACE
+  NO_PROXY=127.0.0.1; export NO_PROXY
+  no_proxy=127.0.0.1; export no_proxy
+  PLUGIN_TARGET_URL="https://127.0.0.1:1/repo.git" PLUGIN_AUTH_TYPE=https \
+    PLUGIN_USERNAME=user123 PLUGIN_PASSWORD=TOPSECRET123 \
+    PLUGIN_SYNC_MODE=rebase PLUGIN_BRANCH=main run_entrypoint); then
+  fail "rebase clone to unreachable HTTPS target should fail"
+fi
+if grep -q "TOPSECRET123" "$TMP/out"; then
+  cat "$TMP/out" >&2
+  fail "credentials leaked into git command line or logs"
+fi
+pass "rebase HTTPS clone keeps credentials out of command line and logs"
 
 echo "smoke tests passed"

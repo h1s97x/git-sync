@@ -83,6 +83,16 @@ case "${PLUGIN_PUSH_TAGS:-false}" in
     ;;
 esac
 
+check_not_shallow() {
+  if [ "$(git rev-parse --is-shallow-repository 2>/dev/null || echo false)" = "true" ]; then
+    echo "Error: Repository is shallow; full history is required for mirroring. Use fetch-depth: 0 and do not pass --depth in fetch_options" >&2
+    exit 1
+  fi
+}
+
+# 浅仓库无法推送到远端（shallow update not allowed），在改动或联网前直接报错
+check_not_shallow
+
 setup_ssh() {
   echo "Creating .ssh directory..."
   # 确保 .ssh 目录存在
@@ -195,14 +205,23 @@ if [ "$PLUGIN_SYNC_MODE" = "push" ] && [ -z "${PLUGIN_BRANCH:-}" ]; then
       echo "Error: Failed to fetch all branches from origin"
       exit 1
     fi
-    git symbolic-ref --delete refs/remotes/origin/HEAD 2>/dev/null || true
+    check_not_shallow
+    git update-ref -d --no-deref refs/remotes/origin/HEAD 2>/dev/null || true
     PUSH_REFSPEC="refs/remotes/origin/*:refs/heads/*"
   fi
 fi
 
 if [ "$PLUGIN_PUSH_TAGS" = "true" ]; then
-  echo "Fetching tags from origin to ensure local tags are available..."
-  git fetch origin --tags --force ${PLUGIN_FETCH_OPTIONS:-} || echo "Warning: Failed to fetch tags from origin"
+  if git remote get-url origin >/dev/null 2>&1; then
+    echo "Fetching tags from origin to ensure local tags are available..."
+    if ! git fetch origin --tags --force ${PLUGIN_FETCH_OPTIONS:-}; then
+      echo "Error: Failed to fetch tags from origin" >&2
+      exit 1
+    fi
+    check_not_shallow
+  else
+    echo "No origin remote found, using local tags"
+  fi
   echo "Local tags count: $(git tag -l | wc -l)"
 fi
 
@@ -233,25 +252,34 @@ if [ "$PLUGIN_SYNC_MODE" = "rebase" ]; then
   }
   trap cleanup_rebase EXIT HUP INT TERM
 
-  # 设置目标仓库认证；只有 HTTP(S) URL 才需要拼接凭据
-  TARGET_REPO_URL="$PLUGIN_TARGET_URL"
+  # 设置目标仓库认证：凭据不拼进 URL 或命令行参数，只通过子进程环境变量
+  # 注入作用域限定在目标仓库 URL 的 extraheader，避免出现在 ps/GIT_TRACE 中
+  TARGET_USES_HTTP_AUTH=false
+  TARGET_BASIC_AUTH=""
   case "$PLUGIN_TARGET_URL" in
   http://*|https://*)
-    if [ "$PLUGIN_AUTH_TYPE" = "https" ] && [ ! -z "$PLUGIN_USERNAME" ] && [ ! -z "$PLUGIN_PASSWORD" ]; then
-      # 提取域名并重构带认证的 URL（凭据需 URL 编码）
-      DOMAIN=$(echo "$PLUGIN_TARGET_URL" | sed -E 's/https?:\/\///' | cut -d'/' -f1)
-      PATH_PART=$(echo "$PLUGIN_TARGET_URL" | sed -E 's/https?:\/\/[^\/]+//')
-      USER_ENC=$(urlencode "$PLUGIN_USERNAME")
-      PASS_ENC=$(urlencode "$PLUGIN_PASSWORD")
-      TARGET_REPO_URL="https://$USER_ENC:$PASS_ENC@$DOMAIN$PATH_PART"
+    if [ "$PLUGIN_AUTH_TYPE" = "https" ] && [ -n "$PLUGIN_USERNAME" ] && [ -n "$PLUGIN_PASSWORD" ]; then
+      TARGET_USES_HTTP_AUTH=true
+      TARGET_BASIC_AUTH=$(printf '%s:%s' "$PLUGIN_USERNAME" "$PLUGIN_PASSWORD" | base64 | tr -d '\n')
     fi
     ;;
   esac
 
+  target_git() {
+    if [ "$TARGET_USES_HTTP_AUTH" = "true" ]; then
+      GIT_CONFIG_COUNT=1 \
+      GIT_CONFIG_KEY_0="http.${PLUGIN_TARGET_URL}.extraheader" \
+      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${TARGET_BASIC_AUTH}" \
+      git "$@"
+    else
+      git "$@"
+    fi
+  }
+
   # 克隆目标仓库到工作区
   echo "Cloning target repo..."
-  cd $WORK_DIR
-  if ! git clone "$TARGET_REPO_URL" .; then
+  cd "$WORK_DIR"
+  if ! target_git clone "$PLUGIN_TARGET_URL" .; then
     mark_failed "Failed to clone target repository"
     exit 1
   fi
@@ -351,10 +379,10 @@ if [ "$PLUGIN_SYNC_MODE" = "rebase" ]; then
         [ "$branch" = "$PLUGIN_BRANCH" ] && branch_was_successful=true
       done
       if [ "$branch_was_successful" = "true" ]; then
-        if ! git push target "$PLUGIN_BRANCH" --force; then
+        if ! target_git push target "$PLUGIN_BRANCH" --force; then
           mark_failed "Failed to push branch $PLUGIN_BRANCH to target"
         fi
-        if [ "$PLUGIN_PUSH_TAGS" = "true" ] && ! git push target --tags --force; then
+        if [ "$PLUGIN_PUSH_TAGS" = "true" ] && ! target_git push target --tags --force; then
           mark_failed "Failed to push tags to target"
         fi
       else
@@ -363,12 +391,12 @@ if [ "$PLUGIN_SYNC_MODE" = "rebase" ]; then
     else
       for branch in $SUCCESSFUL_BRANCHES; do
         echo "Pushing successfully rebased branch: $branch"
-        if ! git push target "$branch" --force; then
+        if ! target_git push target "$branch" --force; then
           mark_failed "Failed to push branch $branch to target"
         fi
       done
 
-      if [ "$PLUGIN_PUSH_TAGS" = "true" ] && ! git push target --tags --force; then
+      if [ "$PLUGIN_PUSH_TAGS" = "true" ] && ! target_git push target --tags --force; then
         mark_failed "Failed to push tags to target"
       fi
     fi
@@ -525,9 +553,17 @@ else
     echo "Checking if branch $PLUGIN_BRANCH exists locally..."
     SOURCE_REF="$PLUGIN_BRANCH"
     if ! git rev-parse --verify "$PLUGIN_BRANCH" >/dev/null 2>&1; then
-      if ! git rev-parse --verify "refs/remotes/origin/$PLUGIN_BRANCH" >/dev/null 2>&1; then
-        echo "Fetching branch $PLUGIN_BRANCH from origin..."
-        git fetch origin "+refs/heads/$PLUGIN_BRANCH:refs/remotes/origin/$PLUGIN_BRANCH" || true
+      if git rev-parse --verify "refs/remotes/origin/$PLUGIN_BRANCH" >/dev/null 2>&1; then
+        :
+      else
+        if git remote get-url origin >/dev/null 2>&1; then
+          echo "Fetching branch $PLUGIN_BRANCH from origin..."
+          if ! git fetch origin ${PLUGIN_FETCH_OPTIONS:-} "+refs/heads/$PLUGIN_BRANCH:refs/remotes/origin/$PLUGIN_BRANCH"; then
+            echo "Error: Failed to fetch branch $PLUGIN_BRANCH from origin" >&2
+            exit 1
+          fi
+          check_not_shallow
+        fi
       fi
       if git rev-parse --verify "refs/remotes/origin/$PLUGIN_BRANCH" >/dev/null 2>&1; then
         SOURCE_REF="refs/remotes/origin/$PLUGIN_BRANCH:refs/heads/$PLUGIN_BRANCH"

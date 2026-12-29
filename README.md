@@ -66,7 +66,7 @@ jobs:
 
 GitHub 会把 `with:` 参数注入为 `INPUT_*`，入口脚本自动映射为 `PLUGIN_*`，因此参数含义与参数表完全一致。`dependabot` 创建的分支还需要配置 [Dependabot Secrets](https://docs.github.com/en/code-security/dependabot/troubleshooting-dependabot/troubleshooting-dependabot-on-github-actions#accessing-secrets)。
 
-不指定 `branch` 时，只要仓库存在 `origin`，脚本会先补齐所有远程分支引用，再以 `refs/remotes/origin/*:refs/heads/*` 推送并加 `--prune`，确保全分支镜像生效且目标端多余分支会被删除；该行为在 GitHub Actions、CNB 和普通 Docker 中一致。
+不指定 `branch` 时（`push` 模式），只要仓库存在 `origin`，脚本会先补齐所有远程分支引用，再以 `refs/remotes/origin/*:refs/heads/*` 推送并加 `--prune`，确保全分支镜像生效且目标端多余分支会被删除；该行为在 GitHub Actions、CNB 和普通 Docker 中一致。抓取远程分支或标签失败会直接报错并以非零状态退出。仓库必须保留完整历史：浅克隆会直接报错（浅抓取无法推送），请使用 `fetch-depth: 0`，不要在 `fetch_options` 里传 `--depth`。
 
 发布到 Marketplace：推送 `v0.0.1` 这类版本 tag，创建 Release 时勾选 "Publish to GitHub Marketplace"。`action.yml` 默认 `image: Dockerfile`，每次运行构建镜像；若要提速，可先发布镜像再把 `image` 改为 `docker://<registry>/<image>:<tag>`，并保持镜像 tag 与 action tag 一致。
 
@@ -94,9 +94,9 @@ main:
             push_tags: true
 ```
 
-`settings` 的键会被 CNB 转成大写并加 `PLUGIN_` 前缀注入容器，因此与下方参数表一一对应；`env` / `imports` 声明的变量必须在这里用 `${VAR}` 显式引用才会传进插件，镜像的构建链路由仓库 `.cnb.yml` 负责（`push`/`tag_push` 出镜像，`api_trigger` 可手工补发指定版本）。
+`settings` 的键会被 CNB 转成大写并加 `PLUGIN_` 前缀注入容器，因此与下方参数表一一对应；`env` / `imports` 声明的变量必须在这里用 `${VAR}` 显式引用才会传进插件，镜像的构建链路由仓库 `.cnb.yml` 负责（`push`/`tag_push` 出镜像，`api_trigger` 可手工补发指定版本），发布前会先执行 `tests/smoke.sh` 与语法/CRLF 检查，失败即中止发布。
 
-与上游 `tencentcom/git-sync` 的行为差异：**本镜像对非法参数直接失败退出**（`sync_mode` 只接受 `push`/`rebase`/`pull`，`force`/`push_tags` 只接受 `true`/`false`），rebase 全部分支失败时报错而非静默跳过。上游用 `${PLUGIN_FORCE:+"--force"}` 判断强推，属于「非空即真」，因此上游写 `force: false` 实际会强推；本镜像已修正该语义，但为了在两个镜像间可移植，建议**不需要强推时干脆不写 `force` 这一行**。
+与上游 `tencentcom/git-sync` 的行为差异：**本镜像对非法参数直接失败退出**（`sync_mode` 只接受 `push`/`rebase`/`pull`，`force`/`push_tags` 只接受 `true`/`false`（另兼容 `1`/`0`），其余值报错），rebase 全部分支失败时报错而非静默跳过。上游用 `${PLUGIN_FORCE:+"--force"}` 判断强推，属于「非空即真」，因此上游写 `force: false` 实际会强推；本镜像已修正该语义，但为了在两个镜像间可移植，建议**不需要强推时干脆不写 `force` 这一行**。
 
 ### 定时拉取（pull 模式）
 
@@ -153,18 +153,18 @@ docker run --rm \
 | password | 否* | - | HTTPS 认证的密码或访问令牌（*HTTPS 时必填） |
 | ssh_key | 否* | - | SSH 私钥内容（*SSH 时必填） |
 | branch | 否 | - | 指定后只推这个分支，不指定时镜像所有分支并删除目标端多余分支 |
-| force | 否 | false | 是否强制推送，只接受 `true` / `false`（`rebase` 模式内部始终强推；`pull` 模式会 rebase 历史，通常需要 `force: 'true'`） |
+| force | 否 | false | 是否强制推送，接受 `true` / `false`（兼容 `1` / `0`，其余值报错；`rebase` 模式内部始终强推；`pull` 模式会 rebase 历史，通常需要 `force: 'true'`） |
 | push_tags | 否 | false | 是否推送标签 |
 | git_user | 否 | Git Sync | Git 提交时的用户名 |
 | git_email | 否 | git-sync@users.noreply.github.com | Git 提交时的邮箱 |
 | git_host | 否 | - | 自定义 Git 服务器域名 |
 | sync_mode | 否 | push | 可选 `push` / `rebase` / `pull`，未知值直接报错 |
-| fetch_options | 否 | - | 传递给 `git fetch` 的额外选项，例如 `--depth=1 --prune` |
+| fetch_options | 否 | - | 传递给 `git fetch` 的额外选项；必须保持完整历史，不要使用 `--depth`（浅仓库会直接报错） |
 
 ## 安全建议
 
 1. 使用访问令牌（Access Token）而不是实际密码
-2. 敏感信息放在 CI 的 Secret 中（GitHub Secrets / Dependabot Secrets），不要写进配置文件或命令行
+2. 敏感信息放在 CI 的 Secret 中（GitHub Secrets / Dependabot Secrets），不要写进仓库配置文件或命令行。HTTPS 凭据不会拼进命令行 URL：推送使用容器内 `~/.git-credentials`（600 权限），`rebase` 模式克隆目标仓库时通过子进程环境变量注入作用域限定在目标仓库的 `extraheader`
 3. SSH 私钥使用最小权限，`known_hosts` 与凭据文件在容器内均为 600 权限
 4. 目标仓库使用具备最小写入权限的专用账号
 5. 双向同步时用专用账号配合 `if:` 过滤，避免互推形成循环
@@ -179,6 +179,7 @@ docker run --rm \
    - 检查是否有目标仓库的写入权限
    - 确认分支名称是否正确，是否指定了只推某个分支
    - 遇到非快进冲突时再考虑 `force: 'true'`
+   - 如果报错 `shallow update not allowed` 或提示仓库为浅克隆，请用 `fetch-depth: 0` 重新检出，并去掉 `fetch_options` 中的 `--depth`
 
 3. 自定义 Git 服务器
    - 确保 `git_host` 参数设置正确

@@ -66,7 +66,7 @@ jobs:
 
 GitHub injects every `with:` key as `INPUT_*`; the entrypoint maps those to `PLUGIN_*` automatically, so the inputs below behave exactly like the parameter table. Branches created by `dependabot` additionally need [Dependabot Secrets](https://docs.github.com/en/code-security/dependabot/troubleshooting-dependabot/troubleshooting-dependabot-on-github-actions#accessing-secrets).
 
-When no `branch` is given and an `origin` remote exists, the entrypoint first fetches all remote branch refs and pushes with `refs/remotes/origin/*:refs/heads/*` plus `--prune`, so stale branches on the target are removed. This behaves the same in GitHub Actions, CNB, and plain Docker.
+When no `branch` is given (`push` mode) and an `origin` remote exists, the entrypoint first fetches all remote branch refs and pushes with `refs/remotes/origin/*:refs/heads/*` plus `--prune`, so stale branches on the target are removed. This behaves the same in GitHub Actions, CNB, and plain Docker. Failures when fetching remote branches or tags exit non-zero. The repository must have full history: shallow checkouts fail with a clear error, so use `fetch-depth: 0` and never pass `--depth` in `fetch_options`.
 
 To publish on the Marketplace, push a version tag such as `v0.0.1` and check "Publish to GitHub Marketplace" when creating the Release. `action.yml` uses `image: Dockerfile`, which builds the image on every run; to speed this up, publish the image first and switch `image` to `docker://<registry>/<image>:<tag>`, keeping the image tag aligned with the action tag.
 
@@ -94,9 +94,9 @@ main:
             push_tags: true
 ```
 
-CNB converts each `settings` key to an upper-cased `PLUGIN_` variable before starting the container, so the keys map one to one onto the parameter table below. Variables declared in `env` / `imports` are only visible to the plugin when referenced explicitly here with `${VAR}`. The release chain lives in this repository's `.cnb.yml`: `push` and `tag_push` publish images, and `api_trigger` republishes a specific version on demand.
+CNB converts each `settings` key to an upper-cased `PLUGIN_` variable before starting the container, so the keys map one to one onto the parameter table below. Variables declared in `env` / `imports` are only visible to the plugin when referenced explicitly here with `${VAR}`. The release chain lives in this repository's `.cnb.yml`: `push` and `tag_push` publish images, and `api_trigger` republishes a specific version on demand. Before publishing, it runs `tests/smoke.sh` plus syntax and CRLF checks, and aborts the release if they fail.
 
-Behavioural differences from the upstream `tencentcom/git-sync`: **this image exits on invalid parameters** (`sync_mode` accepts only `push`/`rebase`/`pull`, `force` and `push_tags` accept only `true`/`false`) and fails loudly when every rebase fails instead of skipping silently. Upstream tests force pushing with `${PLUGIN_FORCE:+"--force"}`, which is "true when non-empty", so writing `force: false` upstream actually force pushes. This image fixes that semantics, but for portability between the two images it is still best to **omit the `force` key entirely** when a force push is not wanted.
+Behavioural differences from the upstream `tencentcom/git-sync`: **this image exits on invalid parameters** (`sync_mode` accepts only `push`/`rebase`/`pull`, `force` and `push_tags` accept only `true`/`false` (also `1`/`0`), and any other value fails) and fails loudly when every rebase fails instead of skipping silently. Upstream tests force pushing with `${PLUGIN_FORCE:+"--force"}`, which is "true when non-empty", so writing `force: false` upstream actually force pushes. This image fixes that semantics, but for portability between the two images it is still best to **omit the `force` key entirely** when a force push is not wanted.
 
 ### Scheduled pull
 
@@ -153,18 +153,18 @@ You can also publish the built image to your own registry and invoke it from any
 | password | No* | - | Password or access token for HTTPS (*required for HTTPS) |
 | ssh_key | No* | - | SSH private key content (*required for SSH) |
 | branch | No | - | Push only this branch; when unset, mirror all branches and prune stale ones on the target |
-| force | No | false | Force push, accepts `true` / `false` only (`rebase` always force pushes internally; `pull` rebases history and usually needs `force: 'true'`) |
+| force | No | false | Force push, accepts `true` / `false` (also `1` / `0`; any other value fails; `rebase` always force pushes internally; `pull` rebases history and usually needs `force: 'true'`) |
 | push_tags | No | false | Push tags |
 | git_user | No | Git Sync | Git committer name |
 | git_email | No | git-sync@users.noreply.github.com | Git committer email |
 | git_host | No | - | Custom Git server host |
 | sync_mode | No | push | `push` / `rebase` / `pull`; unknown values fail immediately |
-| fetch_options | No | - | Extra options for `git fetch`, e.g. `--depth=1 --prune` |
+| fetch_options | No | - | Extra options for `git fetch`; full history is required, do not use `--depth` (shallow repositories fail) |
 
 ## Security Recommendations
 
 1. Use access tokens instead of real passwords
-2. Keep secrets in your CI secret store (GitHub Secrets / Dependabot Secrets), never in config files or command lines
+2. Keep secrets in your CI secret store (GitHub Secrets / Dependabot Secrets), never in repository config files or command lines. HTTPS credentials are never embedded in command-line URLs: pushes use `~/.git-credentials` (mode 600) inside the container, and `rebase` mode injects a target-URL-scoped `extraheader` through child-process environment variables when cloning the target
 3. Keep SSH private keys restricted; `known_hosts` and credential files are created with mode 600 inside the container
 4. Use a dedicated account with the minimum write permissions on the target repository
 5. When syncing in both directions, use a dedicated account with `if:` filtering to avoid loops
@@ -179,6 +179,7 @@ You can also publish the built image to your own registry and invoke it from any
    - Check write permissions on the target repository
    - Check the branch name and whether `branch` was set
    - Use `force: 'true'` only for non-fast-forward conflicts
+   - If you see `shallow update not allowed` or a shallow-repository error, re-checkout with `fetch-depth: 0` and remove `--depth` from `fetch_options`
 
 3. Custom Git server
    - Make sure `git_host` is set correctly
